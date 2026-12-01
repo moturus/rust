@@ -168,8 +168,24 @@ pub unsafe fn dll_path(function: *mut std::ffi::c_void) -> Result<PathBuf, Strin
             info.dli_fname
         };
         let bytes = CStr::from_ptr(fname_ptr).to_bytes();
-        let os = OsStr::from_bytes(bytes);
-        try_canonicalize(Path::new(os)).map_err(|e| e.to_string())
+        let path = Path::new(OsStr::from_bytes(bytes));
+        // When rustc_driver is linked into the executable, the loader reports
+        // the name the program was run by, which need not be its path: a name
+        // found through PATH would be resolved against the current directory.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if path.file_name() == Some(path.as_os_str()) && libc::getauxval(libc::AT_BASE) != 0 {
+            let program_headers = libc::getauxval(libc::AT_PHDR) as *const libc::c_void;
+            let mut executable_info = std::mem::zeroed();
+            if !program_headers.is_null()
+                && libc::dladdr(program_headers, &mut executable_info) != 0
+                && info.dli_fbase == executable_info.dli_fbase
+                && let Ok(executable) = env::current_exe()
+                && executable.is_absolute()
+            {
+                return Ok(executable);
+            }
+        }
+        try_canonicalize(path).map_err(|e| e.to_string())
     }
 
     #[cfg(target_os = "aix")]
